@@ -1,4 +1,5 @@
 import os
+import traceback
 from urllib import parse, request as urlrequest
 from urllib.error import HTTPError, URLError
 
@@ -6,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from database import conn
+from database import db_cursor
 
 app = FastAPI()
 
@@ -24,7 +25,15 @@ async def log_requests(request: Request, call_next):
         f"{request.method} {request.url.path}",
         flush=True,
     )
-    return await call_next(request)
+    try:
+        return await call_next(request)
+    except Exception:
+        print(
+            f"Unhandled error while handling {request.method} {request.url.path}",
+            flush=True,
+        )
+        traceback.print_exc()
+        raise
 
 
 class SymbolCreateRequest(BaseModel):
@@ -48,26 +57,22 @@ def add_symbol(request: SymbolCreateRequest):
     symbol = request.symbol.upper().strip()
     print(f"add_symbol: {symbol}", flush=True)
 
-    cur = conn.cursor()
-
-    cur.execute("""
-        INSERT INTO tracked_symbols (
+    with db_cursor(commit=True) as cur:
+        cur.execute("""
+            INSERT INTO tracked_symbols (
+                symbol,
+                company_name,
+                is_active
+            )
+            VALUES (%s, %s, true)
+            ON CONFLICT (symbol)
+            DO UPDATE SET
+                is_active = true,
+                company_name = COALESCE(EXCLUDED.company_name, tracked_symbols.company_name);
+        """, (
             symbol,
-            company_name,
-            is_active
-        )
-        VALUES (%s, %s, true)
-        ON CONFLICT (symbol)
-        DO UPDATE SET
-            is_active = true,
-            company_name = COALESCE(EXCLUDED.company_name, tracked_symbols.company_name);
-    """, (
-        symbol,
-        request.company_name
-    ))
-
-    conn.commit()
-    cur.close()
+            request.company_name
+        ))
 
     return {
         "status": "ok",
@@ -80,21 +85,19 @@ def get_insight(symbol: str):
     symbol = symbol.upper().strip()
     print(f"get_insight: {symbol}", flush=True)
 
-    cur = conn.cursor()
+    with db_cursor() as cur:
+        cur.execute("""
+            SELECT
+                symbol,
+                insight_summary,
+                overall_view,
+                confidence,
+                updated_at
+            FROM stock_insights
+            WHERE symbol = %s;
+        """, (symbol,))
 
-    cur.execute("""
-        SELECT
-            symbol,
-            insight_summary,
-            overall_view,
-            confidence,
-            updated_at
-        FROM stock_insights
-        WHERE symbol = %s;
-    """, (symbol,))
-
-    row = cur.fetchone()
-    cur.close()
+        row = cur.fetchone()
 
     if not row:
         return {
@@ -118,33 +121,31 @@ def get_summaries(symbol: str, limit: int = 10):
     symbol = symbol.upper().strip()
     print(f"get_summaries: {symbol} limit={limit}", flush=True)
 
-    cur = conn.cursor()
+    with db_cursor() as cur:
+        cur.execute("""
+            SELECT
+                ns.id,
+                ns.symbol,
+                ns.llm_summary,
+                ns.sentiment,
+                ns.importance,
+                ns.return_1d,
+                ns.return_3d,
+                ns.return_5d,
+                rn.headline,
+                rn.published_at
+            FROM news_summaries ns
+            JOIN raw_news rn
+                ON rn.id = ns.raw_news_id
+            WHERE ns.symbol = %s
+            ORDER BY rn.published_at DESC
+            LIMIT %s;
+        """, (
+            symbol,
+            limit
+        ))
 
-    cur.execute("""
-        SELECT
-            ns.id,
-            ns.symbol,
-            ns.llm_summary,
-            ns.sentiment,
-            ns.importance,
-            ns.return_1d,
-            ns.return_3d,
-            ns.return_5d,
-            rn.headline,
-            rn.published_at
-        FROM news_summaries ns
-        JOIN raw_news rn
-            ON rn.id = ns.raw_news_id
-        WHERE ns.symbol = %s
-        ORDER BY rn.published_at DESC
-        LIMIT %s;
-    """, (
-        symbol,
-        limit
-    ))
-
-    rows = cur.fetchall()
-    cur.close()
+        rows = cur.fetchall()
 
     return {
         "status": "ok",
