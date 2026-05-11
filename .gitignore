@@ -1,0 +1,16 @@
+secrets/*.env
+!.env.example
+!secrets/*.env.example
+.DS_Store
+.idea/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.log
+build/
+stock_frontend/build/
+stock_frontend/.dart_tool/
+stock_frontend/.flutter-plugins
+stock_frontend/.flutter-plugins-dependencies
+stock_frontend/.pub/
+stock_frontend/.pub-cache/
